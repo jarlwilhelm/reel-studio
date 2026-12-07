@@ -1,7 +1,7 @@
 import { render, buildCallouts, W, H } from './render.js';
 import { envelope, detectClips, mixEnvelope, ENV_RATE } from './analysis.js';
 import * as db from './store.js';
-import { splitAudio, splitMelody, makeBuffer, wavBlob, modelIsDownloaded, MODEL_MB } from './splitter.js';
+import { splitAudio, splitMelody, makeBuffer, wavBlob, modelIsDownloaded, MODEL_MB, lastSplitProblem } from './splitter.js';
 
 const $ = (s) => document.querySelector(s);
 const canvas = $('#view'), ctx = canvas.getContext('2d');
@@ -13,7 +13,7 @@ const DEFAULTS = {
   layout: { headerH: 560, footerH: 300, headerMode: 'top', headerFit: 'cover', focusY: 0.5, bgOpacity: 0.35, labelW: 290, pps: 260,
     playheadPos: 0.4, showCallouts: true, calloutMode: 'every', calloutDur: 1.6, threshold: 0.1, minGap: 1.0, showWaveform: true, showTitle: true },
   lanes: [], offset: 0, videoOffset: 0, videoLoop: true, videoSound: false, videoVolume: 1, range: { start: 0, len: 60 }, fps: '30',
-  split: { start: 0, len: 60, melody: true, melodyFreq: 900 },
+  split: { start: 0, end: 60, melody: true, melodyFreq: 900, gpu: false },
   defaults: {},
 };
 let P = structuredClone(DEFAULTS);
@@ -52,7 +52,7 @@ function duration() {
 function now() { return playing ? (actx ? actx.currentTime - startCtx : 0) : pausedAt; }
 function laneGain(l) { return l.muted ? 0 : l.volume; }
 function play(from = pausedAt, until = null) {
-  audio(); stopSources();
+  audio(); stopSources(); stopSong();
   const at = actx.currentTime + 0.08;
   for (const l of P.lanes) {
     const b = buffers.get(l.id); if (!b || from >= b.duration) continue;
@@ -183,7 +183,7 @@ function save() {
 async function load() {
   const saved = await db.get('project');
   if (saved) {
-    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range }, split: { ...DEFAULTS.split, ...saved.split }, defaults: { ...(saved.defaults || {}) } };
+    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range }, split: { ...DEFAULTS.split, ...saved.split, ...(saved.split && saved.split.end == null ? { end: (saved.split.start || 0) + (saved.split.len || 60) } : {}) }, defaults: { ...(saved.defaults || {}) } };
     const keep = [];
     for (const l of P.lanes) {
       const f = await db.get('stem:' + l.id);
@@ -244,6 +244,7 @@ function bindInputs() {
     el.addEventListener('input', () => {
       let v = el.type === 'checkbox' ? el.checked : el.type === 'range' || el.type === 'number' ? parseFloat(el.value) : el.value;
       setK(k, v); sync();
+      if (k === 'split.start' || k === 'split.end') clampSelection(k);
       if (/threshold|minGap|calloutMode/.test(k)) analyse();
       if (k === 'videoOffset' || k === 'videoLoop') syncVideo(true);
       if (k === 'videoSound' || k === 'videoVolume') { audio(); updateVideoGain(); }
@@ -361,6 +362,7 @@ function frame() {
     if (t >= end) { t = end; pause(); pausedAt = end; }
     syncVideo(false);
   }
+  songTick();
   render(ctx, P, t, media);
   if (!scrubbing) $('#scrub').value = t;
   $('#time').textContent = `${fmt(t)} / ${fmt(duration())}`;
@@ -409,59 +411,139 @@ function wire() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-// ---------------- splitter ----------------
+// ---------------- song player (pick start / end) ----------------
 let song = null, splitCtrl = null;
+let songSrc = null, songStartCtx = 0, songPos = 0, songPlaying = false, songStopAt = null;
+const MAX_LEN = 120, MIN_LEN = 3;
+function songNow() { return songPlaying ? actx.currentTime - songStartCtx : songPos; }
+function playSong(from, until = null) {
+  if (!song) return;
+  if (playing) pause();
+  stopSong();
+  const c = audio(), s = c.createBufferSource();
+  s.buffer = song.buf; s.connect(c.destination); s.start(0, Math.max(0, from));
+  songSrc = s; songStartCtx = c.currentTime - from; songPlaying = true; songStopAt = until;
+  $('#songPlay').textContent = '⏸';
+}
+function stopSong() {
+  if (songPlaying) songPos = Math.min(songNow(), song?.buf.duration || 0);
+  if (songSrc) { try { songSrc.stop(); } catch {} songSrc = null; }
+  songPlaying = false; songStopAt = null;
+  const b = $('#songPlay'); if (b) b.textContent = '▶';
+}
+function songTick() {
+  if (!song) return;
+  if (songPlaying) {
+    const t = songNow();
+    if ((songStopAt != null && t >= songStopAt) || t >= song.buf.duration) { stopSong(); if (songStopAt == null) songPos = 0; }
+  }
+  drawSongWave();
+}
+function fmt1(s) { s = Math.max(0, s || 0); return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; }
+function clampSelection(moved) {
+  if (!song) return;
+  const d = song.buf.duration; let { start, end } = P.split;
+  start = Math.max(0, Math.min(start, d - MIN_LEN)); end = Math.max(MIN_LEN, Math.min(end, d));
+  if (moved === 'split.start') { if (end - start < MIN_LEN) end = Math.min(d, start + MIN_LEN); if (end - start > MAX_LEN) end = start + MAX_LEN; }
+  else { if (end - start < MIN_LEN) start = Math.max(0, end - MIN_LEN); if (end - start > MAX_LEN) start = end - MAX_LEN; }
+  P.split.start = +start.toFixed(1); P.split.end = +end.toFixed(1);
+  refreshSelection();
+}
+function refreshSelection() {
+  if (!song) return;
+  $('#sStart').value = P.split.start; $('#sEnd').value = P.split.end;
+  $('#sStartV').textContent = fmt1(P.split.start); $('#sEndV').textContent = fmt1(P.split.end);
+  const len = P.split.end - P.split.start;
+  $('#selInfo').textContent = `Splitting ${fmt1(P.split.start)} → ${fmt1(P.split.end)} · ${fmt1(len)} long (max 2:00)`;
+}
+function drawSongWave() {
+  const cv = $('#songWave'); if (!cv || !song || cv.offsetParent === null) return;
+  const g = cv.getContext('2d'), w = cv.width, h = cv.height, d = song.buf.duration, env = song.env;
+  g.clearRect(0, 0, w, h);
+  const x0 = P.split.start / d * w, x1 = P.split.end / d * w;
+  g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(0, 0, w, h);
+  g.fillStyle = P.brand.accent; g.globalAlpha = 0.22; g.fillRect(x0, 0, x1 - x0, h); g.globalAlpha = 1;
+  const per = env.length / w;
+  for (let x = 0; x < w; x += 2) {
+    let m = 0; for (let i = Math.floor(x * per); i < Math.floor((x + 2) * per); i++) m = Math.max(m, env[i] || 0);
+    const bh = Math.max(2, m * h * 0.9);
+    g.fillStyle = x >= x0 && x <= x1 ? '#fff' : '#6b7190';
+    g.fillRect(x, (h - bh) / 2, 1.5, bh);
+  }
+  g.fillStyle = P.brand.accent; g.fillRect(x0 - 2, 0, 4, h); g.fillRect(x1 - 2, 0, 4, h);
+  const px = songNow() / d * w; g.fillStyle = P.brand.playhead; g.fillRect(px - 2, 0, 4, h);
+  $('#songTime').textContent = `${fmt1(songNow())} / ${fmt1(d)}`;
+}
+
+// ---------------- splitter ----------------
 async function wireSplitter() {
   const info = $('#splitInfo'), btn = $('#splitBtn'), bar = $('#splitBar'), stage = $('#splitStage');
+  const prob = lastSplitProblem();
+  if (prob) stage.textContent = `Last split didn't finish (it stopped during: ${prob}). That usually means the phone ran out of memory. Try a shorter part, close other apps, and keep Fast mode off.`;
   const firstTime = !(await modelIsDownloaded());
   $('#splitHint').textContent = firstTime
     ? `The first split downloads the splitter (${MODEL_MB} MB, one time only), so use Wi-Fi. After that it works offline.`
     : 'Splitter is downloaded and ready.';
   $('#songFile').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    info.textContent = `Reading ${f.name}…`;
+    stopSong(); info.textContent = `Reading ${f.name}…`;
     try {
       const buf = await audio().decodeAudioData(await f.arrayBuffer());
-      song = { buf, name: f.name, file: f };
+      song = { buf, name: f.name, file: f, env: envelope(buf, 50) };
       const d = buf.duration;
-      $('#sStart').max = Math.max(0, d - 3).toFixed(1);
-      $('#sLen').max = Math.min(120, d).toFixed(1);
-      P.split.start = Math.min(P.split.start, Math.max(0, d - 3)); P.split.len = Math.min(P.split.len, 120, d - P.split.start);
-      refreshInputs();
-      info.textContent = `${f.name} · ${fmt(d)} long`;
+      $('#sStart').max = d.toFixed(1); $('#sEnd').max = d.toFixed(1);
+      songPos = 0; P.split.start = 0; P.split.end = Math.min(d, 60);
+      clampSelection('split.start');
+      info.textContent = `${f.name} · ${fmt(d)} long. Play it, then set where to start and end.`;
+      $('#songPlayer').style.display = 'block';
       btn.disabled = false;
       $('#useAsVideo').style.display = f.type.startsWith('video/') ? 'flex' : 'none';
     } catch (err) { console.error(err); info.textContent = `Couldn’t read that file. Try an MP3, M4A, WAV or MP4.`; }
   };
+  $('#songPlay').onclick = () => { if (songPlaying) stopSong(); else playSong(songPos >= song.buf.duration - 0.05 ? 0 : songPos); };
+  $('#setStart').onclick = () => { P.split.start = songNow(); clampSelection('split.start'); save(); };
+  $('#setEnd').onclick = () => { P.split.end = songNow(); clampSelection('split.end'); save(); };
+  $('#playSel').onclick = () => playSong(P.split.start, P.split.end);
+  const wave = $('#songWave');
+  const seekWave = (e) => {
+    const r = wave.getBoundingClientRect(), t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * song.buf.duration;
+    if (songPlaying) playSong(t); else songPos = t;
+  };
+  wave.addEventListener('pointerdown', (e) => { if (!song) return; wave.setPointerCapture(e.pointerId); seekWave(e); });
+  wave.addEventListener('pointermove', (e) => { if (song && e.buttons) seekWave(e); });
+
   btn.onclick = async () => {
     if (splitCtrl) { splitCtrl.abort(); return; }
     if (!song) return;
     if (P.lanes.length && !confirm('Replace the parts you have now with the new split?')) return;
-    pause();
+    pause(); stopSong();
     splitCtrl = new AbortController();
-    btn.textContent = '■ Cancel'; bar.style.width = '0%';
+    btn.textContent = '■ Cancel'; bar.style.width = '0%'; stage.textContent = 'Preparing…';
     let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch {}
     try {
-      const start = P.split.start, len = Math.min(P.split.len, song.buf.duration - start);
+      const start = P.split.start, len = Math.min(MAX_LEN, P.split.end - start);
       const res = await splitAudio(song.buf, start, len, {
         stage: (t) => stage.textContent = t,
         progress: (p) => bar.style.width = `${Math.round(p * 100)}%`,
-      }, splitCtrl.signal);
+      }, splitCtrl.signal, { gpu: P.split.gpu });
       stage.textContent = 'Building rows…';
       for (const l of P.lanes) await db.del('stem:' + l.id);
       P.lanes = []; buffers.clear();
       const ctx = audio(), sr = res.sampleRate, label = `${song.name} ${fmt(start)}–${fmt(start + len)}`;
-      for (const key of ['drums', 'bass', 'guitar', 'piano', 'vocals']) await addStemBuffer(makeBuffer(ctx, res.stems[key], sr), laneFromPreset(key, `${key} · ${label}`));
-      const other = makeBuffer(ctx, res.stems.other, sr);
+      for (const key of ['drums', 'bass', 'guitar', 'piano', 'vocals']) {
+        await addStemBuffer(makeBuffer(ctx, res.stems[key], sr), laneFromPreset(key, `${key} · ${label}`));
+        res.stems[key] = null; // free memory as we go
+      }
+      const other = makeBuffer(ctx, res.stems.other, sr); res.stems.other = null;
       if (P.split.melody) {
         const mh = await splitMelody(ctx, other, P.split.melodyFreq);
         await addStemBuffer(mh.melody, laneFromPreset('melody', `high part of other · ${label}`));
         await addStemBuffer(mh.harmony, laneFromPreset('other', `low part of other · ${label}`));
       } else await addStemBuffer(other, laneFromPreset('other', `other · ${label}`));
       if ($('#useAsVideoBox').checked && song.file.type.startsWith('video/')) { await setHeader(song.file); P.videoOffset = start; }
-      P.range.start = 0; P.range.len = Math.min(120, len); pausedAt = 0;
+      P.range.start = 0; P.range.len = Math.min(MAX_LEN, len); pausedAt = 0;
       analyse(); renderLanes(); refreshInputs(); save();
-      stage.textContent = `Done — ${P.lanes.filter(l => l.visible).length} parts ready. Press ▶ to hear it.`;
+      stage.textContent = `Done — ${P.lanes.filter(l => l.visible).length} parts ready. Press ▶ at the top to hear it.`;
       $('#splitHint').textContent = 'Splitter is downloaded and ready.';
     } catch (err) {
       console.error(err);

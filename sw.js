@@ -1,7 +1,7 @@
 // Offline cache for the app shell.
-const CACHE = 'reel-studio-v3';
+const CACHE = 'reel-studio-v4';
 const FILES = ['./', 'index.html', 'app.js', 'render.js', 'analysis.js', 'pixelfont.js', 'store.js', 'splitter.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+  'model.js', 'split-worker.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
