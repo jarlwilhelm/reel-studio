@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reel Studio</title>
+<meta name="theme-color" content="#14161d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+  :root { --bg:#14161d; --panel:#1e2130; --line:#2e3246; --text:#eef0f6; --dim:#9aa0b8; --acc:#ff3b6b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 system-ui, Roboto, sans-serif; }
+  body { padding-bottom: env(safe-area-inset-bottom); }
+  header { display:flex; align-items:center; gap:10px; padding:10px 14px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; flex:1; letter-spacing:.5px; }
+  #installBtn { display:none; }
+  .stage { display:flex; justify-content:center; padding:10px 0 4px; background:#0c0d12; }
+  canvas#view { height: 46vh; aspect-ratio: 9/16; background:#000; border-radius:8px; box-shadow:0 4px 20px #0008; }
+  .transport { display:flex; align-items:center; gap:10px; padding:8px 14px; background:#0c0d12; }
+  .transport input[type=range] { flex:1; }
+  #time { font-variant-numeric: tabular-nums; color:var(--dim); min-width:92px; text-align:right; font-size:13px; }
+  button, .btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font:inherit; font-weight:600; cursor:pointer; display:inline-flex; align-items:center; gap:6px; justify-content:center; }
+  button.primary, .btn.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button.round { width:48px; height:48px; border-radius:50%; padding:0; font-size:20px; }
+  button.small { padding:6px 10px; font-size:13px; border-radius:8px; }
+  button:disabled { opacity:.45; }
+  nav.tabs { display:flex; position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); }
+  nav.tabs button { flex:1; border:0; border-radius:0; background:none; padding:13px 4px; color:var(--dim); border-bottom:3px solid transparent; }
+  nav.tabs button.on { color:var(--text); border-bottom-color:var(--acc); }
+  section.pane { display:none; padding:14px; }
+  section.pane.on { display:block; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:12px; }
+  .card h3 { margin:0 0 8px; font-size:14px; text-transform:uppercase; letter-spacing:1px; color:var(--dim); }
+  .row { display:flex; align-items:center; gap:10px; margin:8px 0; flex-wrap:wrap; }
+  .row label { min-width:110px; color:var(--dim); font-size:14px; }
+  .row input[type=range] { flex:1; min-width:120px; }
+  .row .val { min-width:48px; text-align:right; font-size:13px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  input[type=text], select, input[type=number] { background:#12141c; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; font:inherit; flex:1; min-width:0; }
+  input[type=color] { width:44px; height:38px; border:1px solid var(--line); border-radius:8px; background:none; padding:2px; }
+  input[type=checkbox] { width:20px; height:20px; accent-color: var(--acc); }
+  .file { position:relative; overflow:hidden; }
+  .file input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+  .hint { color:var(--dim); font-size:13px; margin:6px 0; }
+  .lane { border-left:6px solid; border-radius:10px; background:#171a26; padding:10px; margin:10px 0; }
+  .lane .top { display:flex; gap:8px; align-items:center; }
+  .lane .icon { width:54px; flex:none; text-align:center; font-size:20px; }
+  .lane .toggles { display:flex; gap:14px; flex-wrap:wrap; margin-top:8px; font-size:14px; color:var(--dim); }
+  .lane .toggles label { display:flex; gap:6px; align-items:center; }
+  .bar { height:10px; background:#12141c; border-radius:6px; overflow:hidden; border:1px solid var(--line); }
+  .bar > div { height:100%; width:0; background:var(--acc); transition:width .2s; }
+  #result video { width:100%; max-height:50vh; border-radius:10px; background:#000; margin-top:8px; }
+  .empty { text-align:center; color:var(--dim); padding:18px 6px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:#000d; padding:10px 16px; border-radius:10px; z-index:99; display:none; max-width:90vw; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎛️ Reel Studio</h1>
+  <button id="installBtn" class="small primary">Install</button>
+</header>
+
+<div class="stage"><canvas id="view" width="1080" height="1920"></canvas></div>
+<div class="transport">
+  <button id="playBtn" class="round primary" aria-label="Play">▶</button>
+  <input id="scrub" type="range" min="0" max="60" step="0.01" value="0">
+  <span id="time">0:00 / 0:00</span>
+</div>
+
+<nav class="tabs">
+  <button data-tab="stems" class="on">Stems</button>
+  <button data-tab="video">Video</button>
+  <button data-tab="style">Style</button>
+  <button data-tab="export">Export</button>
+</nav>
+
+<section class="pane on" id="pane-stems">
+  <div class="card">
+    <h3>Add your parts</h3>
+    <p class="hint">Load stem files (drums, bass, other, vocals…). Names like <i>drums.wav</i> or <i>other.mp3</i> get set up automatically. "Other" becomes <b>Harmony</b>.</p>
+    <div class="grid2">
+      <span class="btn primary file">＋ Add stems<input id="stemFiles" type="file" accept="audio/*,video/*" multiple></span>
+      <button id="clearStems">Remove all</button>
+    </div>
+  </div>
+  <div id="splitCard" class="card">
+    <h3>Split a song</h3>
+    <p class="hint" id="splitHint">Coming next: split a full song into parts right here on your phone.</p>
+  </div>
+  <div class="card">
+    <h3>Parts</h3>
+    <div id="lanes"><div class="empty">No parts yet.</div></div>
+  </div>
+  <div class="card">
+    <h3>Pop-up names</h3>
+    <div class="row"><label>Show pop-ups</label><input type="checkbox" data-k="layout.showCallouts"></div>
+    <div class="row"><label>When</label>
+      <select data-k="layout.calloutMode"><option value="every">Every time a part comes in</option><option value="first">Only the first time</option></select></div>
+    <div class="row"><label>On screen for</label><input type="range" min="0.6" max="4" step="0.1" data-k="layout.calloutDur"><span class="val" data-v="layout.calloutDur"></span></div>
+    <div class="row"><label>Sensitivity</label><input type="range" min="0.03" max="0.4" step="0.01" data-k="layout.threshold"><span class="val" data-v="layout.threshold"></span></div>
+    <p class="hint">Lower sensitivity = a part counts as "playing" even when quiet. Raise it if blocks appear where a part is basically silent.</p>
+    <div class="row"><label>Gap to merge</label><input type="range" min="0.2" max="4" step="0.1" data-k="layout.minGap"><span class="val" data-v="layout.minGap"></span></div>
+  </div>
+</section>
+
+<section class="pane" id="pane-video">
+  <div class="card">
+    <h3>Top video / image</h3>
+    <div class="grid2">
+      <span class="btn primary file">Choose video or image<input id="headerFile" type="file" accept="video/*,image/*"></span>
+      <button id="clearHeader">Remove</button>
+    </div>
+    <p class="hint" id="headerInfo">Nothing loaded — your title shows instead.</p>
+    <div class="row"><label>Fit</label><select data-k="layout.headerFit"><option value="cover">Fill (crop)</option><option value="contain">Fit whole video</option></select></div>
+    <div class="row"><label>Crop position</label><input type="range" min="0" max="1" step="0.01" data-k="layout.focusY"><span class="val" data-v="layout.focusY"></span></div>
+    <div class="row"><label>Video starts at</label><input type="range" min="0" max="60" step="0.1" data-k="videoOffset" id="videoOffset"><span class="val" data-v="videoOffset"></span></div>
+    <div class="row"><label>Loop video</label><input type="checkbox" data-k="videoLoop"></div>
+    <p class="hint">The video plays silently — the sound comes from your stems.</p>
+  </div>
+  <div class="card">
+    <h3>Layout</h3>
+    <div class="row"><label>Top height</label><input type="range" min="200" max="900" step="10" data-k="layout.headerH"><span class="val" data-v="layout.headerH"></span></div>
+    <div class="row"><label>Bottom height</label><input type="range" min="120" max="600" step="10" data-k="layout.footerH"><span class="val" data-v="layout.footerH"></span></div>
+    <div class="row"><label>Label width</label><input type="range" min="160" max="420" step="10" data-k="layout.labelW"><span class="val" data-v="layout.labelW"></span></div>
+    <div class="row"><label>Zoom</label><input type="range" min="80" max="700" step="10" data-k="layout.pps"><span class="val" data-v="layout.pps"></span></div>
+    <div class="row"><label>Playhead spot</label><input type="range" min="0.1" max="0.8" step="0.01" data-k="layout.playheadPos"><span class="val" data-v="layout.playheadPos"></span></div>
+    <div class="row"><label>Bottom waveform</label><input type="checkbox" data-k="layout.showWaveform"></div>
+  </div>
+</section>
+
+<section class="pane" id="pane-style">
+  <div class="card">
+    <h3>Your brand</h3>
+    <div class="row"><label>Channel name</label><input type="text" data-k="brand.channel"></div>
+    <div class="row"><label>Handle</label><input type="text" data-k="brand.handle"></div>
+    <div class="row"><label>Logo</label>
+      <span class="btn file small">Choose image<input id="logoFile" type="file" accept="image/*"></span>
+      <button id="clearLogo" class="small">Remove</button></div>
+  </div>
+  <div class="card">
+    <h3>Title</h3>
+    <div class="row"><label>Show title</label><input type="checkbox" data-k="layout.showTitle"></div>
+    <div class="row"><label>Song title</label><input type="text" data-k="brand.title"></div>
+    <div class="row"><label>Subtitle</label><input type="text" data-k="brand.subtitle"></div>
+  </div>
+  <div class="card">
+    <h3>Look</h3>
+    <div class="row"><label>Font</label><select data-k="brand.font">
+      <option value="pixel">Pixel (retro)</option><option value="bold">Heavy</option><option value="rounded">Clean</option><option value="mono">Typewriter</option><option value="serif">Serif</option></select></div>
+    <div class="row"><label>Accent</label><input type="color" data-k="brand.accent">
+      <label style="min-width:auto">Playhead</label><input type="color" data-k="brand.playhead"></div>
+    <div class="row"><label>Background</label><input type="color" data-k="brand.bg">
+      <label style="min-width:auto">Tracks</label><input type="color" data-k="brand.laneBg">
+      <label style="min-width:auto">Bottom</label><input type="color" data-k="brand.footerBg"></div>
+  </div>
+</section>
+
+<section class="pane" id="pane-export">
+  <div class="card">
+    <h3>Which part of the song</h3>
+    <div class="row"><label>Start</label><input type="range" min="0" max="60" step="0.1" data-k="range.start" id="rStart"><span class="val" data-v="range.start"></span></div>
+    <div class="row"><label>Length</label><input type="range" min="3" max="120" step="0.5" data-k="range.len" id="rLen"><span class="val" data-v="range.len"></span></div>
+    <button id="previewRange" class="small">▶ Preview this part</button>
+  </div>
+  <div class="card">
+    <h3>Make the video</h3>
+    <div class="row"><label>Frame rate</label><select data-k="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></div>
+    <p class="hint">Recording happens in real time, so a 60-second clip takes about 60 seconds. Keep the app open and the screen on until it finishes.</p>
+    <button id="exportBtn" class="primary" style="width:100%">⏺ Record video</button>
+    <div class="bar" style="margin-top:10px"><div id="exportBar"></div></div>
+    <p class="hint" id="exportInfo"></p>
+    <div id="result"></div>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

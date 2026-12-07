@@ -1,0 +1,10 @@
+# Reel Studio
+
+Phone-installable web app for making branded stem-breakdown videos (9:16) for Shorts and Reels.
+
+- Load stems (drums, bass, other → "Harmony", vocals) — each becomes a colored row with a scrolling waveform
+- Pop-up names when a part comes in
+- Your video or image in the top box, your logo/channel at the bottom
+- Records a 1080×1920 video you can save or share
+
+Open the GitHub Pages URL in Chrome on Android and tap **Install**.
