@@ -14,6 +14,7 @@ const DEFAULTS = {
     playheadPos: 0.4, showCallouts: true, calloutMode: 'every', calloutDur: 1.6, threshold: 0.1, minGap: 1.0, showWaveform: true, showTitle: true },
   lanes: [], offset: 0, videoOffset: 0, videoLoop: true, videoSound: false, videoVolume: 1, range: { start: 0, len: 60 }, fps: '30',
   split: { start: 0, len: 60, melody: true, melodyFreq: 900 },
+  defaults: {},
 };
 let P = structuredClone(DEFAULTS);
 const media = { header: null, logo: null, peaks: null, peaksRate: ENV_RATE, envRate: ENV_RATE };
@@ -101,21 +102,44 @@ function syncVideo(force) {
 
 // ---------------- stems ----------------
 let laneSeq = 1;
-function guessLane(fileName) {
+// Default name/icon/color for each part; editable in "Default names", used for every new split.
+function presetLook(p) { return { ...p, ...(P.defaults?.[p.key] || {}) }; }
+function guessLane(fileName, key = null) {
   const base = fileName.replace(/\.[^.]+$/, '');
-  const p = PRESETS.find(p => p.re.test(base));
+  const found = key ? PRESETS.find(p => p.key === key) : PRESETS.find(p => p.re.test(base));
+  const p = found && presetLook(found);
   const used = new Set(P.lanes.map(l => l.color));
   return {
-    id: 'l' + Date.now().toString(36) + (laneSeq++), file: fileName,
+    id: 'l' + Date.now().toString(36) + (laneSeq++), file: fileName, part: found?.key || null,
     name: p ? p.name : base.replace(/[_-]+/g, ' ').slice(0, 18),
     icon: p ? p.icon : '🎵', color: p ? p.color : (SPARE.find(c => !used.has(c)) || SPARE[P.lanes.length % SPARE.length]),
     visible: !(p?.hidden), muted: !!p?.hidden, callout: true, calloutText: '', volume: 1, order: p ? p.order : 3.5,
   };
 }
-function laneFromPreset(key, label) {
-  const p = PRESETS.find(p => p.key === key);
-  return { ...guessLane(p ? p.name : key), file: label || key };
+function laneFromPreset(key, label) { return guessLane(label || key, key); }
+
+function renderDefaults() {
+  const box = $('#defaults'); box.innerHTML = '';
+  for (const base of PRESETS) {
+    const p = presetLook(base);
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<input type="text" class="icon" style="width:54px;flex:none;text-align:center" value="${escapeHtml(p.icon)}">
+      <input type="text" class="name" value="${escapeHtml(p.name)}"><input type="color" class="color" value="${p.color}">`;
+    const set = (k, v) => { P.defaults[base.key] = { ...(P.defaults[base.key] || {}), [k]: v }; save(); };
+    row.querySelector('.icon').oninput = (e) => set('icon', e.target.value.trim());
+    row.querySelector('.name').oninput = (e) => set('name', e.target.value);
+    row.querySelector('.color').oninput = (e) => set('color', e.target.value);
+    box.appendChild(row);
+  }
 }
+async function applyDefaultsToRows() {
+  for (const l of P.lanes) {
+    const base = PRESETS.find(p => p.key === l.part); if (!base) continue;
+    const p = presetLook(base); l.name = p.name; l.icon = p.icon; l.color = p.color;
+  }
+  analyse(); renderLanes(); save();
+}
+
 // Add an already-decoded part (from the splitter). Near-silent parts start hidden.
 async function addStemBuffer(buf, lane) {
   buffers.set(lane.id, buf);
@@ -159,7 +183,7 @@ function save() {
 async function load() {
   const saved = await db.get('project');
   if (saved) {
-    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range }, split: { ...DEFAULTS.split, ...saved.split } };
+    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range }, split: { ...DEFAULTS.split, ...saved.split }, defaults: { ...(saved.defaults || {}) } };
     const keep = [];
     for (const l of P.lanes) {
       const f = await db.get('stem:' + l.id);
@@ -375,6 +399,8 @@ function wire() {
   $('#previewRange').onclick = () => { if (!exporting) play(P.range.start, Math.min(duration(), P.range.start + P.range.len)); };
   $('#exportBtn').onclick = startExport;
   wireSplitter();
+  $('#applyDefaults').onclick = () => { applyDefaultsToRows(); toast('Rows updated'); };
+  $('#resetDefaults').onclick = () => { if (!confirm('Go back to the original names, icons and colors?')) return; P.defaults = {}; renderDefaults(); save(); };
 
   // install prompt
   let deferred = null;
@@ -449,7 +475,7 @@ async function wireSplitter() {
 (async function main() {
   wire();
   try { await load(); } catch (e) { console.warn('load failed', e); }
-  bindInputs(); analyse(); renderLanes(); refreshInputs();
+  bindInputs(); analyse(); renderLanes(); renderDefaults(); refreshInputs();
   requestAnimationFrame(frame);
   window.__app = { P, media, buffers, analyse, renderLanes, addStemFile, setHeader, setLogo, play, pause, seek, now, refreshInputs };
 })();
