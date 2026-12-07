@@ -14,6 +14,7 @@ export function envelope(buffer, rate = ENV_RATE) {
   const sorted = Float32Array.from(out).sort();
   const ref = sorted[Math.floor(sorted.length * 0.98)] || 1e-9;
   for (let i = 0; i < n; i++) out[i] = Math.min(1, Math.pow(out[i] / ref, 0.7));
+  out.ref = ref; // how loud the part really is (near 0 = basically silent)
   return out;
 }
 

@@ -70,7 +70,7 @@
 </div>
 
 <nav class="tabs">
-  <button data-tab="stems" class="on">Stems</button>
+  <button data-tab="stems" class="on">Song</button>
   <button data-tab="video">Video</button>
   <button data-tab="style">Style</button>
   <button data-tab="export">Export</button>
@@ -78,20 +78,31 @@
 
 <section class="pane on" id="pane-stems">
   <div class="card">
-    <h3>Add your parts</h3>
-    <p class="hint">Load stem files (drums, bass, other, vocals…). Names like <i>drums.wav</i> or <i>other.mp3</i> get set up automatically. "Other" becomes <b>Harmony</b>.</p>
-    <div class="grid2">
-      <span class="btn primary file">＋ Add stems<input id="stemFiles" type="file" accept="audio/*,video/*" multiple></span>
-      <button id="clearStems">Remove all</button>
-    </div>
-  </div>
-  <div id="splitCard" class="card">
-    <h3>Split a song</h3>
-    <p class="hint" id="splitHint">Coming next: split a full song into parts right here on your phone.</p>
+    <h3>1 · Split your song</h3>
+    <p class="hint">Pick a song (or a video with the song in it). The app splits it into <b>Melody, Harmony, Keys, Guitar, Bass, Drums</b> and <b>Vocal Chops / FX</b>, right on your phone.</p>
+    <span class="btn primary file" style="width:100%">🎵 Choose song<input id="songFile" type="file" accept="audio/*,video/*"></span>
+    <p class="hint" id="splitInfo">No song chosen yet.</p>
+    <div class="row"><label>Start at</label><input type="range" min="0" max="60" step="0.5" data-k="split.start" id="sStart"><span class="val" data-v="split.start"></span></div>
+    <div class="row"><label>Length</label><input type="range" min="5" max="120" step="0.5" data-k="split.len" id="sLen"><span class="val" data-v="split.len"></span></div>
+    <div class="row"><label>Melody row</label><input type="checkbox" data-k="split.melody"><span class="hint" style="margin:0">pull the high notes out of Harmony</span></div>
+    <div class="row"><label>Melody above</label><input type="range" min="300" max="2500" step="50" data-k="split.melodyFreq"><span class="val" data-v="split.melodyFreq"></span></div>
+    <div class="row" id="useAsVideo" style="display:none"><label>Use as top video</label><input type="checkbox" id="useAsVideoBox" checked><span class="hint" style="margin:0">show this video in the top box</span></div>
+    <button id="splitBtn" class="primary" style="width:100%" disabled>✂ Split into parts</button>
+    <div class="bar" style="margin-top:10px"><div id="splitBar"></div></div>
+    <p class="hint" id="splitStage"></p>
+    <p class="hint" id="splitHint"></p>
+    <p class="hint">Splitting takes a few minutes for a 1–2 minute clip. Keep the app open and the screen on.</p>
   </div>
   <div class="card">
-    <h3>Parts</h3>
+    <h3>2 · Your parts</h3>
     <div id="lanes"><div class="empty">No parts yet.</div></div>
+  </div>
+  <div class="card">
+    <h3>Already have stems?</h3>
+    <div class="grid2">
+      <span class="btn file">＋ Add stem files<input id="stemFiles" type="file" accept="audio/*,video/*" multiple></span>
+      <button id="clearStems">Remove all parts</button>
+    </div>
   </div>
   <div class="card">
     <h3>Pop-up names</h3>
@@ -117,7 +128,8 @@
     <div class="row"><label>Crop position</label><input type="range" min="0" max="1" step="0.01" data-k="layout.focusY"><span class="val" data-v="layout.focusY"></span></div>
     <div class="row"><label>Video starts at</label><input type="range" min="0" max="60" step="0.1" data-k="videoOffset" id="videoOffset"><span class="val" data-v="videoOffset"></span></div>
     <div class="row"><label>Loop video</label><input type="checkbox" data-k="videoLoop"></div>
-    <p class="hint">The video plays silently — the sound comes from your stems.</p>
+    <div class="row"><label>Video sound</label><input type="checkbox" data-k="videoSound"><span class="hint" style="margin:0">off = you only hear the music</span></div>
+    <div class="row"><label>Video volume</label><input type="range" min="0" max="1.5" step="0.01" data-k="videoVolume"><span class="val" data-v="videoVolume"></span></div>
   </div>
   <div class="card">
     <h3>Layout</h3>

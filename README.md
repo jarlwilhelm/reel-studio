@@ -8,3 +8,9 @@ Phone-installable web app for making branded stem-breakdown videos (9:16) for Sh
 - Records a 1080×1920 video you can save or share
 
 Open the GitHub Pages URL in Chrome on Android and tap **Install**.
+
+## Splitting
+
+"Choose song" → pick up to 2 minutes → **Split into parts**. Runs on the phone with HT-Demucs 6-stem
+(drums, bass, guitar, piano, vocals, other); "other" is further divided into **Melody** (high) and **Harmony** (low).
+The splitter (~143 MB, `models/`) downloads once and is kept on the phone. Credits and licenses: `models/README.md`, `vendor/ort/`.

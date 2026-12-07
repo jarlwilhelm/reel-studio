@@ -1,6 +1,7 @@
 import { render, buildCallouts, W, H } from './render.js';
 import { envelope, detectClips, mixEnvelope, ENV_RATE } from './analysis.js';
 import * as db from './store.js';
+import { splitAudio, splitMelody, makeBuffer, wavBlob, modelIsDownloaded, MODEL_MB } from './splitter.js';
 
 const $ = (s) => document.querySelector(s);
 const canvas = $('#view'), ctx = canvas.getContext('2d');
@@ -11,19 +12,21 @@ const DEFAULTS = {
     bg: '#1b1e27', laneBg: '#3b4152', footerBg: '#000000', font: 'pixel' },
   layout: { headerH: 560, footerH: 300, headerMode: 'top', headerFit: 'cover', focusY: 0.5, bgOpacity: 0.35, labelW: 290, pps: 260,
     playheadPos: 0.4, showCallouts: true, calloutMode: 'every', calloutDur: 1.6, threshold: 0.1, minGap: 1.0, showWaveform: true, showTitle: true },
-  lanes: [], offset: 0, videoOffset: 0, videoLoop: true, range: { start: 0, len: 60 }, fps: '30',
+  lanes: [], offset: 0, videoOffset: 0, videoLoop: true, videoSound: false, videoVolume: 1, range: { start: 0, len: 60 }, fps: '30',
+  split: { start: 0, len: 60, melody: true, melodyFreq: 900 },
 };
 let P = structuredClone(DEFAULTS);
 const media = { header: null, logo: null, peaks: null, peaksRate: ENV_RATE, envRate: ENV_RATE };
 const buffers = new Map(); // lane id -> AudioBuffer
 
 const PRESETS = [
-  { re: /drum|perc|kit|beat/i, name: 'Drums', icon: '🥁', color: '#2a3bdc', order: 5 },
-  { re: /bass/i, name: 'Bass', icon: '🎸', color: '#c9b81a', order: 4 },
-  { re: /piano|keys|key/i, name: 'Keys', icon: '🎹', color: '#f2cf1d', order: 2 },
-  { re: /guitar/i, name: 'Guitar', icon: '🎸', color: '#e0442b', order: 1 },
-  { re: /vocal|vox|voice/i, name: 'Vocal Chops', icon: '🎤', color: '#b9b9c6', order: 6, hidden: true },
-  { re: /other|harm|inst|accomp/i, name: 'Harmony', icon: '🎹', color: '#5fa33a', order: 3 },
+  { key: 'melody', re: /melod|lead/i, name: 'Melody', icon: '🎺', color: '#ff7a2f', order: 0 },
+  { key: 'other', re: /other|harm|inst|accomp/i, name: 'Harmony', icon: '🎻', color: '#5fa33a', order: 1 },
+  { key: 'piano', re: /piano|keys|key/i, name: 'Keys', icon: '🎹', color: '#f2cf1d', order: 2 },
+  { key: 'guitar', re: /guitar/i, name: 'Guitar', icon: '🎸', color: '#e0442b', order: 3 },
+  { key: 'bass', re: /bass/i, name: 'Bass', icon: '🎸', color: '#c9b81a', order: 4 },
+  { key: 'drums', re: /drum|perc|kit|beat/i, name: 'Drums', icon: '🥁', color: '#2a3bdc', order: 5 },
+  { key: 'vocals', re: /vocal|vox|voice/i, name: 'Vocal Chops / FX', icon: '🎤', color: '#b9b9c6', order: 6, hidden: true },
 ];
 const SPARE = ['#e0442b', '#5fa33a', '#c9b81a', '#f2cf1d', '#2a3bdc', '#9c3ad0', '#00a6bf', '#ff7a2f'];
 
@@ -36,6 +39,7 @@ function audio() {
     master = actx.createGain(); master.connect(actx.destination);
     recDest = actx.createMediaStreamDestination(); master.connect(recDest);
   }
+  connectVideo();
   if (actx.state === 'suspended') actx.resume();
   return actx;
 }
@@ -73,6 +77,17 @@ function seek(t) {
   t = Math.max(0, Math.min(t, duration()));
   if (playing) play(t, stopAt); else { pausedAt = t; syncVideo(true); }
 }
+// The top video's own sound: routed through the mixer so it can be switched on/off and recorded.
+function connectVideo() {
+  const v = media.header;
+  if (!actx || !v || v.tagName !== 'VIDEO') return;
+  if (!v._gain) {
+    try { v._src = actx.createMediaElementSource(v); } catch (e) { console.warn(e); return; }
+    v._gain = actx.createGain(); v._src.connect(v._gain); v._gain.connect(master);
+  }
+  v.muted = false; updateVideoGain();
+}
+function updateVideoGain() { const v = media.header; if (v?._gain) v._gain.gain.value = P.videoSound ? P.videoVolume : 0; }
 function videoTarget(t) {
   const v = media.header; if (!v?.duration || !isFinite(v.duration)) return 0;
   const x = t + P.videoOffset; // position in the video
@@ -96,6 +111,20 @@ function guessLane(fileName) {
     icon: p ? p.icon : '🎵', color: p ? p.color : (SPARE.find(c => !used.has(c)) || SPARE[P.lanes.length % SPARE.length]),
     visible: !(p?.hidden), muted: !!p?.hidden, callout: true, calloutText: '', volume: 1, order: p ? p.order : 3.5,
   };
+}
+function laneFromPreset(key, label) {
+  const p = PRESETS.find(p => p.key === key);
+  return { ...guessLane(p ? p.name : key), file: label || key };
+}
+// Add an already-decoded part (from the splitter). Near-silent parts start hidden.
+async function addStemBuffer(buf, lane) {
+  buffers.set(lane.id, buf);
+  lane.env = envelope(buf);
+  if (lane.env.ref < 0.004) { lane.visible = false; lane.muted = true; lane.file += ' (almost silent)'; }
+  P.lanes.push(lane);
+  P.lanes.sort((a, b) => (a.order ?? 9) - (b.order ?? 9));
+  await db.put('stem:' + lane.id, wavBlob(buf));
+  return lane;
 }
 async function addStemFile(file, lane) {
   const ab = await file.arrayBuffer();
@@ -130,7 +159,7 @@ function save() {
 async function load() {
   const saved = await db.get('project');
   if (saved) {
-    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range } };
+    P = { ...structuredClone(DEFAULTS), ...saved, brand: { ...DEFAULTS.brand, ...saved.brand }, layout: { ...DEFAULTS.layout, ...saved.layout }, range: { ...DEFAULTS.range, ...saved.range }, split: { ...DEFAULTS.split, ...saved.split } };
     const keep = [];
     for (const l of P.lanes) {
       const f = await db.get('stem:' + l.id);
@@ -157,7 +186,7 @@ async function setHeader(file, store = true) {
     const v = document.createElement('video');
     v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = headerURL;
     await new Promise((res) => { v.onloadeddata = res; v.onerror = res; setTimeout(res, 8000); });
-    media.header = v; syncVideo(true);
+    media.header = v; syncVideo(true); connectVideo();
   }
   if (store) await db.put('header', file);
   updateHeaderInfo();
@@ -184,7 +213,8 @@ function bindInputs() {
       const v = getK(k);
       if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
       const out = document.querySelector(`[data-v="${k}"]`);
-      if (out) out.textContent = typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(2)) + (/range|Offset|Dur|Gap/.test(k) ? 's' : '') : v;
+      const unit = /Freq/.test(k) ? ' Hz' : /range|split\.(start|len)|Offset|Dur|Gap/.test(k) ? 's' : '';
+      if (out) out.textContent = typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(unit === 's' ? 1 : 2)) + unit : v;
     };
     el._sync = sync; sync();
     el.addEventListener('input', () => {
@@ -192,6 +222,7 @@ function bindInputs() {
       setK(k, v); sync();
       if (/threshold|minGap|calloutMode/.test(k)) analyse();
       if (k === 'videoOffset' || k === 'videoLoop') syncVideo(true);
+      if (k === 'videoSound' || k === 'videoVolume') { audio(); updateVideoGain(); }
       if (k === 'brand.accent') document.documentElement.style.setProperty('--acc', v);
       save();
     });
@@ -343,12 +374,76 @@ function wire() {
   $('#clearLogo').onclick = () => setLogo(null);
   $('#previewRange').onclick = () => { if (!exporting) play(P.range.start, Math.min(duration(), P.range.start + P.range.len)); };
   $('#exportBtn').onclick = startExport;
+  wireSplitter();
 
   // install prompt
   let deferred = null;
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('#installBtn').style.display = 'inline-flex'; });
   $('#installBtn').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('#installBtn').style.display = 'none'; };
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+// ---------------- splitter ----------------
+let song = null, splitCtrl = null;
+async function wireSplitter() {
+  const info = $('#splitInfo'), btn = $('#splitBtn'), bar = $('#splitBar'), stage = $('#splitStage');
+  const firstTime = !(await modelIsDownloaded());
+  $('#splitHint').textContent = firstTime
+    ? `The first split downloads the splitter (${MODEL_MB} MB, one time only), so use Wi-Fi. After that it works offline.`
+    : 'Splitter is downloaded and ready.';
+  $('#songFile').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    info.textContent = `Reading ${f.name}…`;
+    try {
+      const buf = await audio().decodeAudioData(await f.arrayBuffer());
+      song = { buf, name: f.name, file: f };
+      const d = buf.duration;
+      $('#sStart').max = Math.max(0, d - 3).toFixed(1);
+      $('#sLen').max = Math.min(120, d).toFixed(1);
+      P.split.start = Math.min(P.split.start, Math.max(0, d - 3)); P.split.len = Math.min(P.split.len, 120, d - P.split.start);
+      refreshInputs();
+      info.textContent = `${f.name} · ${fmt(d)} long`;
+      btn.disabled = false;
+      $('#useAsVideo').style.display = f.type.startsWith('video/') ? 'flex' : 'none';
+    } catch (err) { console.error(err); info.textContent = `Couldn’t read that file. Try an MP3, M4A, WAV or MP4.`; }
+  };
+  btn.onclick = async () => {
+    if (splitCtrl) { splitCtrl.abort(); return; }
+    if (!song) return;
+    if (P.lanes.length && !confirm('Replace the parts you have now with the new split?')) return;
+    pause();
+    splitCtrl = new AbortController();
+    btn.textContent = '■ Cancel'; bar.style.width = '0%';
+    let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+    try {
+      const start = P.split.start, len = Math.min(P.split.len, song.buf.duration - start);
+      const res = await splitAudio(song.buf, start, len, {
+        stage: (t) => stage.textContent = t,
+        progress: (p) => bar.style.width = `${Math.round(p * 100)}%`,
+      }, splitCtrl.signal);
+      stage.textContent = 'Building rows…';
+      for (const l of P.lanes) await db.del('stem:' + l.id);
+      P.lanes = []; buffers.clear();
+      const ctx = audio(), sr = res.sampleRate, label = `${song.name} ${fmt(start)}–${fmt(start + len)}`;
+      for (const key of ['drums', 'bass', 'guitar', 'piano', 'vocals']) await addStemBuffer(makeBuffer(ctx, res.stems[key], sr), laneFromPreset(key, `${key} · ${label}`));
+      const other = makeBuffer(ctx, res.stems.other, sr);
+      if (P.split.melody) {
+        const mh = await splitMelody(ctx, other, P.split.melodyFreq);
+        await addStemBuffer(mh.melody, laneFromPreset('melody', `high part of other · ${label}`));
+        await addStemBuffer(mh.harmony, laneFromPreset('other', `low part of other · ${label}`));
+      } else await addStemBuffer(other, laneFromPreset('other', `other · ${label}`));
+      if ($('#useAsVideoBox').checked && song.file.type.startsWith('video/')) { await setHeader(song.file); P.videoOffset = start; }
+      P.range.start = 0; P.range.len = Math.min(120, len); pausedAt = 0;
+      analyse(); renderLanes(); refreshInputs(); save();
+      stage.textContent = `Done — ${P.lanes.filter(l => l.visible).length} parts ready. Press ▶ to hear it.`;
+      $('#splitHint').textContent = 'Splitter is downloaded and ready.';
+    } catch (err) {
+      console.error(err);
+      stage.textContent = err.name === 'AbortError' ? 'Cancelled.' : `Split failed: ${err.message || err}`;
+    } finally {
+      splitCtrl = null; wake?.release?.(); btn.textContent = '✂ Split into parts';
+    }
+  };
 }
 
 (async function main() {
